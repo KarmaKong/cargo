@@ -1,3 +1,6 @@
 User-agent: *
 Allow: /
 Sitemap: https://cargoirantruck.com/sitemap.xml
+
+# IndexNow key for automatic search-engine submission
+keyLocation: https://cargoirantruck.com/132ea0186220b34b6e12ad5428d0620433d1d80513cb2148.txt
