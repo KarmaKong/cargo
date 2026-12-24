@@ -1,10 +1,9 @@
-/* Builds a mailto: to sales@ with the three quote fields. No server. */
+/* Prepare the same inquiry for email and clipboard. No server. */
 (function () {
   var form = document.querySelector("[data-quote-form]");
   if (!form) return;
 
-  form.addEventListener("submit", function (e) {
-    e.preventDefault();
+  function buildInquiry() {
     var fd = new FormData(form);
     if (form.querySelector('[name="gateway"]')) {
       var fields = [
@@ -32,8 +31,7 @@
       var city = String(fd.get("destination_city") || "").trim();
       var subject = "Road Freight Quote Request — " + country + (city ? " / " + city : "");
       var body = ["CargoIranTruck road freight inquiry", "", quoteLines.join("\n"), "", "Please reply with a formal quote including its reference number and validity date."] .join("\n");
-      location.href = "mailto:sales@cargoirantruck.com?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body);
-      return;
+      return { subject: subject, body: body };
     }
     function v(name) {
       var x = fd.get(name);
@@ -68,10 +66,49 @@
     ];
     var body = lines.join("\n").replace(/\n+$/, "");
     var subject = "RFQ " + hub + " → " + dest + " / " + kg + " kg / " + cbm + " CBM";
+    return { subject: subject, body: body };
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var inquiry = buildInquiry();
+    if (!inquiry) return;
     location.href =
       "mailto:sales@cargoirantruck.com?subject=" +
-      encodeURIComponent(subject) +
+      encodeURIComponent(inquiry.subject) +
       "&body=" +
-      encodeURIComponent(body);
+      encodeURIComponent(inquiry.body);
+  });
+
+  var copy = form.querySelector("[data-copy-quote]");
+  if (!copy) return;
+  var copied = form.querySelector("[data-copied]");
+  var manual = form.querySelector("[data-manual-copy]");
+  var text = manual.querySelector("textarea");
+  var revision = 0;
+
+  function clearCopyFeedback() {
+    revision++;
+    copied.hidden = manual.hidden = true;
+    text.value = "";
+  }
+
+  form.addEventListener("input", clearCopyFeedback);
+  copy.addEventListener("click", async function () {
+    clearCopyFeedback();
+    if (!form.reportValidity()) return;
+    var inquiry = buildInquiry();
+    if (!inquiry) return;
+    var current = revision;
+    try {
+      await navigator.clipboard.writeText(inquiry.body);
+      if (revision === current) copied.hidden = false;
+    } catch (error) {
+      if (revision !== current) return;
+      text.value = inquiry.body;
+      manual.hidden = false;
+      text.focus();
+      text.select();
+    }
   });
 })();
