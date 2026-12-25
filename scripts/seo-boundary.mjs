@@ -1,122 +1,94 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {execSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
+import assert from 'node:assert/strict';
 
-const root=path.resolve(import.meta.dirname,'..');
-const domain='https://cargoirantruck.com';
-const mainDomain='https://chinairantrucks.com';
-const uniqueSlugs=new Set(['aprin','ceramic-tiles','chemicals','damage-claims','eastern-iran-borders-dogharoun','from-xinjiang','full-truck-planning','mashhad','packing','quote-inclusions','sensitive-cargo-review','textiles','tracking','transit-directive-eastern-entries','transit-time-scope','winter-trucking','xinjiang-exit-choice','xinjiang-quote-three']);
-const articleRoots=['articles','en/articles','zh/articles'];
-const checkOnly=process.argv.includes('--check');
-const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name)):[path.join(dir,entry.name)]);
-const routeFor=file=>{
-  const rel=path.relative(root,file).replaceAll(path.sep,'/');
-  if(rel==='index.html')return '/';
-  if(rel.endsWith('/index.html'))return '/'+rel.slice(0,-'index.html'.length);
-  return '/'+rel;
-};
-const articleInfo=file=>{
-  const rel=path.relative(root,file).replaceAll(path.sep,'/');
-  const match=rel.match(/^(?:en\/|zh\/)?articles\/([^/]+)\/index\.html$/);
-  return match?{slug:match[1],duplicate:!uniqueSlugs.has(match[1])}:null;
-};
-const setRobots=(html,content)=>{
-  html=html.replace(/\s*<meta\s+name=["']robots["'][^>]*>/gi,'');
-  return html.replace(/(<meta\s+name=["']viewport["'][^>]*>)/i,`$1\n<meta name="robots" content="${content}">`);
-};
-const setCanonical=(html,url)=>html.replace(/<link\s+rel=["']canonical["'][^>]*>/i,`<link rel="canonical" href="${url}">`);
-
-const htmlFiles=walk(root).filter(file=>file.endsWith('.html')&&!file.includes(`${path.sep}.git${path.sep}`));
-for(const file of htmlFiles){
-  const route=routeFor(file),info=articleInfo(file);
-  let html=fs.readFileSync(file,'utf8'),next=html;
-  if(info?.duplicate){
-    next=setRobots(next,'noindex,follow');
-    next=setCanonical(next,mainDomain+route);
-    next=next.replace(/\s*<link\s+rel=["']alternate["'][^>]*>/gi,'');
+const root = path.resolve(import.meta.dirname, '..');
+const domain = 'https://cargoirantruck.com';
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'}).trim();
+assert.equal(git('rev-parse', '--is-shallow-repository'), 'false', 'Full Git history required for lastmod');
+const files = git('ls-files', '-z', '--', '*.html').split('\0').filter(Boolean);
+const pages = new Map();
+for (const file of files) {
+  if (/^google[0-9a-f]+\.html$/.test(file)) continue;
+  const html = read(file);
+  const noindex = /<meta\b(?=[^>]*name=["'](?:robots|googlebot)["'])[^>]*\b(?:noindex|none)\b/i.test(html);
+  if (['404.html', 'zh/404/index.html', 'en/404/index.html', 'zh/index.html'].includes(file)) {
+    assert(noindex, 'Expected noindex: ' + file);
+    continue;
   }
-  if(/(^|\/)404(?:\/index)?\.html$/.test(path.relative(root,file).replaceAll(path.sep,'/'))){
-    next=setRobots(next,'noindex');
-    next=next.replace(/\s*<link\s+rel=["'](?:canonical|alternate)["'][^>]*>/gi,'');
-  }
-  if(next!==html){
-    if(checkOnly)throw new Error(`SEO boundary is not applied: ${path.relative(root,file)}`);
-    fs.writeFileSync(file,next);
-  }
+  assert(!noindex && !/<meta[^>]*http-equiv=["']refresh/i.test(html), 'Unexpected exclusion: ' + file);
+  const route = '/' + file.replace(/(^|\/)index\.html$/, '$1');
+  pages.set(route, {file, html});
 }
 
-for(const articleRoot of articleRoots){
-  const file=path.join(root,articleRoot,'index.html');
-  const html=fs.readFileSync(file,'utf8');
-  const next=html.replace(/<a class="way-row" href="([^"]+)">[\s\S]*?<\/a>/g,(card,href)=>{
-    const slug=href.match(/\/articles\/([^/]+)\//)?.[1];
-    return uniqueSlugs.has(slug)?card:'';
+const locales = {fa: '/', en: '/en/', 'zh-Hans': '/zh/'};
+const topicCount = 33;
+for (const prefix of Object.values(locales)) {
+  const base = prefix + 'articles/';
+  const topics = [...pages.keys()].filter(route => route.startsWith(base) && route !== base);
+  const cards = [...pages.get(base).html.matchAll(/<a class="way-row" href="([^"]+)"/g)]
+    .map(([, href]) => new URL(href, domain + base).href);
+  assert.equal(topics.length, topicCount, 'Unexpected topic count: ' + base);
+  assert.deepEqual(cards.sort(), topics.map(route => domain + route).sort(), 'Article index mismatch: ' + base);
+}
+
+const robots = read('robots.txt');
+assert.match(robots, /User-agent: \*\s+Allow: \/\s/);
+assert(robots.includes('Sitemap: ' + domain + '/sitemap.xml'));
+const llms = new Set([...read('llms.txt').matchAll(/\]\((https:[^)]+)\)/g)].map(m => m[1]));
+assert.deepEqual(llms, new Set([...pages.keys()].map(route => domain + route)), 'Update llms.txt links');
+
+for (const [route, {file, html}] of pages) {
+  const url = domain + route;
+  const lang = html.match(/<html lang="([^"]+)"/)?.[1];
+  const suffix = route === '/zh.html' ? '' : route.slice(locales[lang].length);
+  const alternates = [...html.matchAll(/<link rel="alternate" hreflang="([^"]+)" href="([^"]+)"/g)];
+  assert.equal(alternates.length, 4, 'Missing alternates: ' + file);
+  for (const [code, prefix] of Object.entries({...locales, 'x-default': '/'})) {
+    const target = code === 'zh-Hans' && !suffix ? '/zh.html' : prefix + suffix;
+    assert(pages.has(target) && alternates.some(([, c, href]) => c === code && href === domain + target),
+      'Wrong hreflang ' + code + ': ' + file);
+    if (code === lang) assert.equal(route, target, 'Wrong language: ' + file);
+  }
+  assert.deepEqual([...html.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map(m => m[1]), [url], file);
+  assert(html.includes('<meta property="og:url" content="' + url + '"'), 'Wrong og:url: ' + file);
+  for (const [, href] of html.matchAll(/<a\b[^>]*\bhref=["']([^"']+#[^"']+|#[^"']+)["']/gi)) {
+    const target = new URL(href, url);
+    if (target.origin !== domain) continue;
+    const id = decodeURIComponent(target.hash.slice(1));
+    assert(pages.get(target.pathname)?.html.includes('id="' + id + '"'), 'Broken fragment ' + href + ': ' + file);
+  }
+
+  const nodes = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].flatMap(([, block]) => {
+    assert(!/chinairantrucks/i.test(block), 'Off-site JSON-LD: ' + file);
+    const data = JSON.parse(block);
+    return data['@graph'] ?? [data];
   });
-  if(next!==html){
-    if(checkOnly)throw new Error(`Article index contains duplicate topics: ${path.relative(root,file)}`);
-    fs.writeFileSync(file,next);
+  const type = suffix.startsWith('articles/') && suffix !== 'articles/' ? 'Article'
+    : ({'faq/': 'FAQPage', 'contact/': 'ContactPage', 'articles/': 'CollectionPage'}[suffix] ?? 'WebPage');
+  assert(nodes.some(node => node['@type'] === type && node.url === url && node.inLanguage === lang),
+    'Missing or mismatched ' + type + ' JSON-LD: ' + file);
+  if (!suffix) {
+    const org = nodes.find(node => node['@type'] === 'Organization');
+    assert(org?.['@id'] === domain + '/#organization' && org.name === 'CargoIranTruck' && org.url === domain + '/', file);
+    for (const kind of ['WebSite', 'Service']) assert(nodes.some(node => node['@type'] === kind), file);
+    if (lang !== 'fa') assert(html.includes('srcset="/assets/site/hero-xinjiang-800.jpg 800w, /assets/site/hero-xinjiang.jpg 1672w" sizes="(max-width: 760px) 100vw, 60vw" width="1672" height="941"'), file);
   }
 }
 
-for(const relative of ['en/index.html','zh.html']){
-  const file=path.join(root,relative),html=fs.readFileSync(file,'utf8');
-  const responsiveHero='<img src="/assets/site/hero-xinjiang.jpg" srcset="/assets/site/hero-xinjiang-800.jpg 800w, /assets/site/hero-xinjiang.jpg 1672w" sizes="(max-width: 760px) 100vw, 60vw" width="1672" height="941"';
-  const next=html.includes(responsiveHero)?html:html.replace(/<img src="\/assets\/site\/hero-xinjiang\.jpg"(?: width="1672" height="941")?/,responsiveHero);
-  if(next!==html){
-    if(checkOnly)throw new Error(`Hero dimensions are not applied: ${relative}`);
-    fs.writeFileSync(file,next);
-  }
+const entries = [...pages.keys()].sort().map(route => {
+  const {file} = pages.get(route);
+  const date = git('log', '-1', '--format=%cs', '--', file);
+  assert.match(date, /^\d{4}-\d{2}-\d{2}$/, 'Commit before generating lastmod: ' + file);
+  return '  <url><loc>' + domain + route + '</loc><lastmod>' + date + '</lastmod></url>';
+});
+const sitemap = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  ...entries, '</urlset>', ''].join('\n');
+if (process.argv.includes('--check')) {
+  assert(read('sitemap.xml') === sitemap, 'Regenerate sitemap.xml after committing HTML changes');
+} else {
+  fs.writeFileSync(path.join(root, 'sitemap.xml'), sitemap);
 }
-
-const gitDate=rel=>{
-  try{
-    const out=execSync(`git log -1 --format=%cs -- ${JSON.stringify(rel)}`,{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
-    if(out)return out;
-  }catch{}
-  return fs.statSync(path.join(root,rel)).mtime.toISOString().slice(0,10);
-};
-const sitemapEntries=htmlFiles.flatMap(file=>{
-  const rel=path.relative(root,file).replaceAll(path.sep,'/'),route=routeFor(file),info=articleInfo(file);
-  const html=fs.readFileSync(file,'utf8');
-  if(rel==='404.html'||rel.includes('/404/')||rel.startsWith('google')||/<meta\s+http-equiv=["']refresh["']/i.test(html)||info?.duplicate)return [];
-  return [{route,lastmod:gitDate(rel)}];
-}).sort((a,b)=>a.route<b.route?-1:a.route>b.route?1:0);
-const sitemapRoutes=sitemapEntries.map(e=>e.route);
-const sitemap='<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+sitemapEntries.map(e=>`  <url><loc>${domain}${e.route}</loc><lastmod>${e.lastmod}</lastmod></url>`).join('\n')+'\n</urlset>\n';
-const currentSitemap=fs.readFileSync(path.join(root,'sitemap.xml'),'utf8');
-if(currentSitemap!==sitemap){
-  if(checkOnly)throw new Error('sitemap.xml does not match the indexable URL set');
-  fs.writeFileSync(path.join(root,'sitemap.xml'),sitemap);
-}
-
-for(const articleRoot of articleRoots){
-  const html=fs.readFileSync(path.join(root,articleRoot,'index.html'),'utf8');
-  const links=[...html.matchAll(/<a class="way-row" href="[^"]*\/articles\/([^/]+)\//g)].map(match=>match[1]);
-  if(links.length!==uniqueSlugs.size||links.some(slug=>!uniqueSlugs.has(slug)))throw new Error(`Unexpected article index boundary: ${articleRoot}`);
-}
-for(const file of htmlFiles){
-  const route=routeFor(file),info=articleInfo(file),html=fs.readFileSync(file,'utf8');
-  if(info?.duplicate){
-    if(!/<meta\s+name="robots"\s+content="noindex,follow">/i.test(html))throw new Error(`Missing noindex: ${route}`);
-    if(!html.includes(`<link rel="canonical" href="${mainDomain+route}">`))throw new Error(`Wrong canonical: ${route}`);
-  }
-}
-for(const relative of ['en/index.html','zh.html']){
-  const html=fs.readFileSync(path.join(root,relative),'utf8');
-  if(!html.includes('srcset="/assets/site/hero-xinjiang-800.jpg 800w, /assets/site/hero-xinjiang.jpg 1672w"'))throw new Error(`Missing responsive hero: ${relative}`);
-}
-const homepages={'index.html':'fa','en/index.html':'en','zh.html':'zh-Hans'};
-for(const file of htmlFiles){
-  const rel=path.relative(root,file).replaceAll(path.sep,'/'),html=fs.readFileSync(file,'utf8');
-  const blocks=[...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(match=>match[1]);
-  const graph=blocks.flatMap(block=>{
-    if(/chinairantrucks/i.test(block))throw new Error(`JSON-LD references the main site: ${rel}`);
-    try{return JSON.parse(block)['@graph']??[]}catch(error){throw new Error(`Invalid JSON-LD in ${rel}: ${error.message}`)}
-  });
-  if(!(rel in homepages))continue;
-  const org=graph.find(node=>node['@type']==='Organization'),page=graph.find(node=>node['@type']==='WebPage');
-  const canonical=html.match(/<link rel="canonical" href="([^"]+)">/)?.[1];
-  if(org?.['@id']!==`${domain}/#organization`||org.name!=='CargoIranTruck'||org.url!==`${domain}/`)throw new Error(`Missing CargoIranTruck Organization JSON-LD: ${rel}`);
-  if(!page||page.url!==canonical||page.inLanguage!==homepages[rel])throw new Error(`WebPage JSON-LD does not match canonical/language: ${rel}`);
-}
-console.log(`PASS: ${sitemapRoutes.length} indexable URLs; ${uniqueSlugs.size} unique article topics per language; CIT duplicate articles removed (404); homepage JSON-LD valid.`);
+console.log('PASS:', pages.size, 'indexable URLs;', topicCount, 'topics per language; SEO metadata and links valid.');

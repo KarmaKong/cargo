@@ -12,13 +12,13 @@ The approved logo, wordmark, favicon, and other brand artwork are included uncha
 
 ## SEO boundary
 
-CargoIranTruck indexes its destination and service pages plus nine original article topics. Articles copied from the main China–Iran site remain available to visitors, but carry `noindex,follow` and a canonical URL on `chinairantrucks.com` so the two domains do not compete for the same query.
+All 33 topics in each language are indexable on CargoIranTruck. Each page has a local canonical, Persian, English, Simplified Chinese and x-default alternates, and page-specific JSON-LD. Only error pages, the Chinese redirect and Google verification are excluded from the sitemap.
 
-The three homepages carry CargoIranTruck's own JSON-LD (`Organization`, `WebSite`, `WebPage`, `Service`); the check below also fails if that markup is invalid, missing, mismatched with the canonical URL, or references the main site.
-
-After adding or moving content, regenerate and verify that boundary:
+Use Node 22+ and a full checkout (fetch-depth: 0). Commit HTML changes first: lastmod is the last Git committer date for each tracked HTML file, not the checkout time. Keep the article indexes, topic count and llms.txt in sync when adding topics. Then run:
 
 ```sh
 node scripts/seo-boundary.mjs
 node scripts/seo-boundary.mjs --check
 ```
+
+Commit the generated sitemap.xml separately. The generator never writes HTML. Pull requests run the read-only check; preserve HTML commit dates when merging (squashing on another day changes lastmod).
