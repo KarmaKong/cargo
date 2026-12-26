@@ -143,3 +143,4 @@
 .new-site .eyebrow,.card-kicker,.country-mark,.process-list li span,.form-field>span{color:#a8430c}
 .new-contact .eyebrow,.route-network>.wrap>.eyebrow{color:#F26B1D}
 .route-pair>article .fineprint{color:#475569}
+.quote-aside a,.post-links a{text-decoration:underline;text-decoration-color:var(--cit-orange);text-underline-offset:4px}
