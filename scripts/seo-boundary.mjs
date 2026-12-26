@@ -24,7 +24,7 @@ for (const file of files) {
 }
 
 const locales = {fa: '/', en: '/en/', 'zh-Hans': '/zh/'};
-const topicCount = 33;
+const topicCount = 34;
 for (const prefix of Object.values(locales)) {
   const base = prefix + 'articles/';
   const topics = [...pages.keys()].filter(route => route.startsWith(base) && route !== base);
